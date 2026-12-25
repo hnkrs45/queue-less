@@ -26,9 +26,9 @@ Last updated: 2026-12-25
   - All 12 Flyway migrations applied and validated with Hibernate `ddl-auto=validate`.
   - Direct SQL constraint tests, 50-simultaneous-joins race (10/40), 100-round 2-counter race (1 winner / 1 × 204 + replay), idempotency replay/conflict, finalize `DAY_ENDED`, zero-denominator reports all passed.
 - `npm --prefix frontend run build`: `tsc -b && vite build` passed (0 errors, 495 ms).
+- `npm --prefix frontend run test:e2e` (Playwright Chromium, 1 worker, 360px phone viewport, notifications denied): **2/2 passed** (3.7s, 0 serious/critical `@axe-core/playwright` violations).
 - Docker: NOT INSTALLED (`backend/Dockerfile` and `docker-compose.yml` are **NOT RUN**).
 
 ## Still Open
-- Playwright Chromium E2E run (requires running backend + MySQL + frontend dev server).
 - GitHub Actions CI run after push (MySQL service container, `docker compose config`, Docker image build).
 - Deployed-app checks on TiDB Cloud Starter + Render + Vercel.
