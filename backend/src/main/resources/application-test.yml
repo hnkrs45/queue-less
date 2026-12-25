@@ -1,0 +1,36 @@
+spring:
+  datasource:
+    url: ${TEST_DB_URL:jdbc:mysql://127.0.0.1:3306/queueless_test?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${TEST_DB_USERNAME:queueless_app}
+    password: ${TEST_DB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 15
+      max-lifetime: 300000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+app:
+  timezone: Asia/Kolkata
+  cors-allowed-origin: http://localhost:5173
+  public-app-url: http://localhost:5173
+  jwt:
+    issuer: queueless-test
+    ttl-minutes: 60
+  seed-admin:
+    email: admin@test.local
+    password: test-admin-password-123
+    display-name: Test Admin
+  seed-pilot:
+    enabled: false
+  test:
+    schema: ${TEST_DB_SCHEMA:queueless_test}

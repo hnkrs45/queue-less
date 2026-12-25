@@ -1,0 +1,16 @@
+# Production profile for TiDB Cloud Starter + Render
+spring:
+  datasource:
+    # Expects DB_URL with TLS enabled, e.g. jdbc:mysql://<host>:4000/<db>?sslMode=VERIFY_IDENTITY&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+    hikari:
+      maximum-pool-size: 3
+      minimum-idle: 1
+      # TiDB Cloud Starter drops idle connections after ~340 seconds; recycle at 5 minutes (300s).
+      max-lifetime: 300000
+      idle-timeout: 180000
+      connection-timeout: 20000
+      keepalive-time: 120000
+
+app:
+  seed-pilot:
+    enabled: ${SEED_PILOT_ENABLED:false}
