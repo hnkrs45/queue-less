@@ -6,9 +6,11 @@ import com.queueless.configuration.repo.CounterRepository;
 import com.queueless.configuration.repo.QueueServiceRepository;
 import com.queueless.identity.domain.Department;
 import com.queueless.identity.domain.Organization;
+import com.queueless.identity.domain.StaffAssignment;
 import com.queueless.identity.domain.StaffRole;
 import com.queueless.identity.repo.DepartmentRepository;
 import com.queueless.identity.repo.OrganizationRepository;
+import com.queueless.identity.repo.StaffAssignmentRepository;
 import com.queueless.identity.service.IdentityServiceImpl;
 import com.queueless.reporting.ReportingService;
 import com.queueless.support.TestSchemaGuard;
@@ -43,6 +45,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -64,6 +67,7 @@ class QueueLessMySqlIntegrationTest {
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private OrganizationRepository orgRepo;
     @Autowired private DepartmentRepository deptRepo;
+    @Autowired private StaffAssignmentRepository staffAssignmentRepo;
     @Autowired private QueueServiceRepository serviceRepo;
     @Autowired private CounterRepository counterRepo;
     @Autowired private IdentityServiceImpl identityService;
@@ -109,7 +113,7 @@ class QueueLessMySqlIntegrationTest {
         orgRepo.save(new Organization(orgId, "Test Campus", now));
         deptRepo.save(new Department(deptId, orgId, "Exam Dept", now));
         adminId = identityService.registerVisitor("admin@test.local", "Password123!", "Admin").id();
-        identityService.assignStaff(adminId, adminId, orgId, null, StaffRole.ADMIN);
+        staffAssignmentRepo.save(new StaffAssignment(UUID.randomUUID(), adminId, orgId, null, StaffRole.ADMIN, now));
 
         // Open 00:00 to 23:59 so tests pass at any time of day in Asia/Kolkata
         serviceRepo.save(new QueueServiceEntity(
@@ -163,7 +167,7 @@ class QueueLessMySqlIntegrationTest {
             users.add(identityService.registerVisitor("race-" + i + "@test.local", "Password123!", "User " + i).id());
         }
 
-        ExecutorService pool = Executors.newFixedThreadPool(16);
+        ExecutorService pool = Executors.newFixedThreadPool(50);
         CountDownLatch ready = new CountDownLatch(50);
         CountDownLatch go = new CountDownLatch(1);
         AtomicInteger created = new AtomicInteger();
@@ -177,7 +181,9 @@ class QueueLessMySqlIntegrationTest {
             futures.add(pool.submit(() -> {
                 ready.countDown();
                 try {
-                    go.await();
+                    if (!go.await(15, TimeUnit.SECONDS)) {
+                        throw new RuntimeException("Timed out waiting on start latch");
+                    }
                     TicketingService.CommandResult<TicketResponse> res =
                             ticketingService.joinQueue(uid, queueId, key, null);
                     if (res.httpStatus() == 201) {
@@ -193,9 +199,9 @@ class QueueLessMySqlIntegrationTest {
             }));
         }
 
-        ready.await();
+        assertTrue(ready.await(15, TimeUnit.SECONDS), "All 50 worker threads should be ready");
         go.countDown();
-        for (Future<?> f : futures) f.get();
+        for (Future<?> f : futures) f.get(30, TimeUnit.SECONDS);
         pool.shutdown();
 
         assertEquals(10, created.get());

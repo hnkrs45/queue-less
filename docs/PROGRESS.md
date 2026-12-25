@@ -22,11 +22,13 @@ Last updated: 2026-12-25
   - `frontend/vercel.json`, `frontend/playwright.config.ts`, `frontend/e2e/queueless.spec.ts` (`@axe-core/playwright`).
 
 ## Checked
-- `./backend/mvnw -f backend/pom.xml -B test`: **15/15 unit tests passed** (BUILD SUCCESS).
+- `./backend/mvnw -f backend/pom.xml -B test` against local MySQL 26.7.0 (`queueless_test`): **22/22 tests passed** (0 failures, 0 errors, 0 skipped) in 18.46s.
+  - All 12 Flyway migrations applied and validated with Hibernate `ddl-auto=validate`.
+  - Direct SQL constraint tests, 50-simultaneous-joins race (10/40), 100-round 2-counter race (1 winner / 1 × 204 + replay), idempotency replay/conflict, finalize `DAY_ENDED`, zero-denominator reports all passed.
+- `npm --prefix frontend run build`: `tsc -b && vite build` passed (0 errors, 495 ms).
 - Docker: NOT INSTALLED (`backend/Dockerfile` and `docker-compose.yml` are **NOT RUN**).
 
 ## Still Open
-- User runs `scripts/local-setup.sql` as MySQL root (with chosen local password) so `QueueLessMySqlIntegrationTest` can execute against `queueless_test`.
-- Frontend `npm --prefix frontend run build` and Playwright Chromium E2E run (waiting on `npm install`).
+- Playwright Chromium E2E run (requires running backend + MySQL + frontend dev server).
 - GitHub Actions CI run after push (MySQL service container, `docker compose config`, Docker image build).
 - Deployed-app checks on TiDB Cloud Starter + Render + Vercel.
