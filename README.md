@@ -25,6 +25,7 @@ Virtual queue for campus service desks. Students join from a link or QR code, tr
 /docs                 PROGRESS.md, LATER.md, api-examples.md
 scripts/local-setup.sql   Creates queueless, queueless_test, and queueless_app
 scripts/rehearsal.mjs     20-visitor, 2-operator rehearsal script
+scripts/generate-keys.mjs Makes the sign-in and phone alert keys; run it yourself, never commit its output
 docker-compose.yml    Optional MySQL + backend (NOT RUN locally)
 .env.example          Environment variable names only (no values)
 .github/workflows/ci.yml  GitHub Actions CI (MySQL service, docker compose config, Dockerfile build)
@@ -59,10 +60,6 @@ docker-compose.yml    Optional MySQL + backend (NOT RUN locally)
 
 ## Running Tests
 
-- **Backend unit tests** (no DB required):
-  ```bash
-  ./backend/mvnw -f backend/pom.xml -B test
-  ```
 - **Backend MySQL integration & concurrency tests** (requires `queueless_test` schema ending in `_test`):
   ```bash
   export TEST_DB_URL="jdbc:mysql://127.0.0.1:3306/queueless_test?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&allowPublicKeyRetrieval=true&useSSL=false"
@@ -75,10 +72,19 @@ docker-compose.yml    Optional MySQL + backend (NOT RUN locally)
   ```bash
   npm --prefix frontend run build
   ```
-- **Playwright (Chromium only, 1 worker, 360px phone viewport)**:
+- **Playwright** (Chromium only, 1 worker, 360px phone viewport). It starts its own backend on port 8090 and frontend on 5190, and **empties the test schema first**. It needs the same `TEST_DB_*` variables as the backend tests, and must not run at the same time as them on the same schema:
   ```bash
   npm --prefix frontend run test:e2e
   ```
+
+## Alerts for people waiting
+
+A visitor can ask on the ticket page to be told when two or fewer people are ahead, when they are called, when a turn is missed and when the day ends. Both channels are optional and off until configured. An alert that fails never blocks the queue.
+
+- **Email** goes through Brevo's HTTPS API, because Render's free plan blocks the usual mail ports. Set `BREVO_API_KEY` and `ALERT_EMAIL_FROM` (a sender you verified in Brevo). A visitor confirms their address with a 6-digit code before any alert is sent to it. Another provider needs one class that implements `EmailAlertSender`.
+- **Phone and browser alerts** use standard web push, which has no per-message fee. Run `node scripts/generate-keys.mjs` once and set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` (`mailto:` plus your contact address). Android and desktop browsers work directly. On an iPhone the visitor must first add the site to the Home Screen.
+
+If you used a local database made before 30 December 2026, open **Admin, Service settings** and save the opening hours again. The old version stored them shifted by the computer's time zone.
 
 ## API Examples
 
@@ -92,7 +98,8 @@ See [docs/api-examples.md](docs/api-examples.md).
    - Use TLS in `DB_URL` (`sslMode=VERIFY_IDENTITY&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true`).
 2. **Render (Backend)**:
    - Connect the GitHub repo, set Docker build path to `./backend/Dockerfile`, single instance.
-   - Set environment variables from `.env.example` (including `SPRING_PROFILES_ACTIVE=prod`, `CORS_ALLOWED_ORIGIN`, `PUBLIC_APP_URL`, `JWT_PRIVATE_KEY_PEM`, `JWT_PUBLIC_KEY_PEM`, `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`).
+   - Run `node scripts/generate-keys.mjs` on your own computer and paste the four values into Render. Never commit them.
+   - Set environment variables from `.env.example` (including `SPRING_PROFILES_ACTIVE=prod`, `CORS_ALLOWED_ORIGIN`, `PUBLIC_APP_URL`, `JWT_PRIVATE_KEY_PEM`, `JWT_PUBLIC_KEY_PEM`, `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`). Add the alert variables above if you want alerts.
    - Health check path: `/health` (does **not** query the database).
    - Pool size is capped at 3 connections with 5-minute max lifetime (`application-prod.yml`).
 3. **Vercel (Frontend)**:

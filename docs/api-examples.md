@@ -66,3 +66,19 @@ curl -s http://localhost:8080/api/v1/queues/$QUEUE_ID/board
 curl -s "http://localhost:8080/api/v1/reports?serviceId=00000000-0000-0000-0000-000000000100&from=2026-12-25&to=2026-12-25" \
   -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
+
+## Alerts for a waiting visitor
+
+```bash
+curl "http://localhost:8080/api/v1/me/alerts" -H "Authorization: Bearer $TOKEN"
+# Send a 6-digit code to the account's address, then confirm it. This turns email alerts on.
+curl -X POST "http://localhost:8080/api/v1/me/alerts/email/code" -H "Authorization: Bearer $TOKEN"
+curl -X POST "http://localhost:8080/api/v1/me/alerts/email/confirm" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"code":"123456"}'
+```
+
+## Remove a staff member
+
+```bash
+curl -X DELETE "http://localhost:8080/api/v1/staff-assignments/$ASSIGNMENT_ID" -H "Authorization: Bearer $ADMIN_TOKEN"
+```

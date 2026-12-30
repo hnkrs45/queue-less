@@ -181,6 +181,10 @@ Follow these. If I change one, update `AGENTS.md`.
 5. Finalizing requires CLOSED and no CALLED or IN_SERVICE tickets. After confirmation it cancels leftover WAITING tickets with reason `DAY_ENDED`, recorded against the administrator.
 6. Join is refused on a queue whose local date is not today. Staff can still drain and finalize it.
 7. Hours do not cross midnight.
+8. Today's queue cannot open while an earlier day of that service is not finalized (409 `PREVIOUS_DAY_NOT_FINALIZED`).
+9. Email and web push alerts are in scope (asked for on 30 December 2026); SMS is not. They go through a table written in the queue transaction and sent after commit. Email needs a confirmed address. Each channel stays off without its keys, and a failed alert never affects the queue.
+10. An administrator can remove a staff assignment. That person loses access to their counter at once.
+11. After 10 failed sign-ins for one email in 5 minutes, sign-in returns 429. This count is in memory, for one instance.
 
 ## 10. What to build
 
