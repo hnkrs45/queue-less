@@ -181,3 +181,13 @@ export interface ProblemError {
   code: string
   detail: string
 }
+
+export interface AlertSettings {
+  emailAvailable: boolean
+  email: string
+  emailVerified: boolean
+  emailEnabled: boolean
+  pushAvailable: boolean
+  pushPublicKey: string | null
+  pushDevices: number
+}

@@ -21,6 +21,12 @@ public interface TicketRepository extends JpaRepository<Ticket, UUID> {
     @Query("SELECT t.queueId FROM Ticket t WHERE t.id = :id")
     Optional<UUID> findQueueIdById(@Param("id") UUID id);
 
+    @Query("SELECT t.counterId FROM Ticket t WHERE t.id = :id AND t.counterId IS NOT NULL")
+    Optional<UUID> findCounterIdById(@Param("id") UUID id);
+
+    @Query("SELECT t FROM Ticket t WHERE t.queueId = :queueId AND t.status = 'WAITING' ORDER BY t.enteredAt ASC, t.number ASC")
+    List<Ticket> findFrontOfLine(@Param("queueId") UUID queueId, Pageable pageable);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT t FROM Ticket t WHERE t.id = :id")
     Optional<Ticket> findByIdForUpdate(@Param("id") UUID id);

@@ -23,6 +23,10 @@ spring:
       ddl-auto: validate
     properties:
       hibernate:
+        # Send LocalTime/LocalDate to the driver as they are. Without this, jdbc.time_zone shifts
+        # TIME columns by the JVM's own zone, so 09:00 saved on an IST laptop is stored as 03:30.
+        type:
+          java_time_use_direct_jdbc: true
         jdbc:
           time_zone: UTC
         format_sql: false
@@ -51,6 +55,18 @@ app:
     display-name: ${SEED_ADMIN_DISPLAY_NAME:Campus Administrator}
   seed-pilot:
     enabled: ${SEED_PILOT_ENABLED:true}
+
+  alerts:
+    # Email is off while the API key or sender is blank; browser push is off while a VAPID key is blank.
+    email:
+      brevo-api-key: ${BREVO_API_KEY:}
+      brevo-api-url: ${BREVO_API_URL:https://api.brevo.com/v3/smtp/email}
+      from-address: ${ALERT_EMAIL_FROM:}
+      from-name: ${ALERT_EMAIL_FROM_NAME:QueueLess}
+    push:
+      vapid-public-key: ${VAPID_PUBLIC_KEY:}
+      vapid-private-key: ${VAPID_PRIVATE_KEY:}
+      vapid-subject: ${VAPID_SUBJECT:}
 
 springdoc:
   swagger-ui:

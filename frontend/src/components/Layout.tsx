@@ -69,7 +69,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
       {expiringSoon && (
         <div role="alert" className="no-print bg-amber-100 border-b border-amber-400 text-amber-950 px-4 py-2 text-sm text-center font-medium">
-          Your session expires in less than 5 minutes. Save any work and sign in again to stay connected.
+          Your session expires in less than 5 minutes.{' '}
+          <Link to="/login" state={{ from: location.pathname }} className="underline">
+            Sign in again
+          </Link>{' '}
+          to stay connected.
         </div>
       )}
 

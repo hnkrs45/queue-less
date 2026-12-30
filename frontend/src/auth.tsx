@@ -17,6 +17,12 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null)
 
+/** How long the token lasts by the server's own times, so a wrong device clock cannot end the session early. */
+function lifetimeMs(token: string): number {
+  const claims = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))) as { iat: number; exp: number }
+  return (claims.exp - claims.iat) * 1000
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   // JWT lives strictly in memory — NEVER localStorage, sessionStorage, or URL.
   const [token, setToken] = useState<string | null>(null)
@@ -64,7 +70,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthToken(res.token)
     setToken(res.token)
     setUser(res.user)
-    setExpiresAt(Date.parse(res.expiresAt))
+    setExpiresAt(Date.now() + lifetimeMs(res.token))
     return res.user
   }, [])
 

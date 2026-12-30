@@ -214,6 +214,15 @@ public class TicketingServiceImpl implements TicketingService {
                 return buildQueueSnapshot(existing.get());
             }
 
+            // One queue is worked at a time. Opening today over an unfinished day would leave that day's
+            // visitors unreachable from the desk, so the earlier day is drained and finalized first.
+            boolean earlierDayUnfinished = queueRepository.findByServiceIdOrderByLocalDateDesc(serviceId).stream()
+                    .anyMatch(q -> q.getStatus() != QueueStatus.FINALIZED);
+            if (earlierDayUnfinished) {
+                throw ApiException.conflict("PREVIOUS_DAY_NOT_FINALIZED",
+                        "An earlier day is still unfinished. Close and finalize it before opening today's queue.");
+            }
+
             Instant now = clock.instant();
             DailyQueue queue = new DailyQueue(
                     UUID.randomUUID(),
@@ -261,6 +270,7 @@ public class TicketingServiceImpl implements TicketingService {
             queueEventRepository.save(new QueueEvent(
                     UUID.randomUUID(), queue.getId(), "STATUS_" + newStatus.name(), actorId, now, trimmedReason));
             eventPublisher.publishEvent(new QueueChangedEvent(queue.getId(), queue.getRevision(), null, null));
+            alertVisitorsNearTurn(queue, svc);
             return buildQueueSnapshot(queue);
         });
     }
@@ -295,6 +305,7 @@ public class TicketingServiceImpl implements TicketingService {
                 TicketStatus from = t.getStatus();
                 t.cancel(now);
                 ticketRepository.save(t);
+                publishAlert(TicketAlertEvent.Kind.DAY_ENDED, t, queue, svc, null);
                 ticketEventRepository.save(new TicketEvent(
                         UUID.randomUUID(), t.getId(), from, TicketStatus.CANCELLED, actorId, now, DAY_ENDED_REASON));
             }
@@ -379,6 +390,7 @@ public class TicketingServiceImpl implements TicketingService {
 
             // 6. Publish AFTER_COMMIT event
             eventPublisher.publishEvent(new QueueChangedEvent(queueId, queue.getRevision(), actorId, ticket.getStatus().name()));
+            alertVisitorsNearTurn(queue, svc);
             return new CommandResult<>(201, resp);
         });
     }
@@ -558,6 +570,8 @@ public class TicketingServiceImpl implements TicketingService {
 
             // 6. Publish AFTER_COMMIT
             eventPublisher.publishEvent(new QueueChangedEvent(queueId, queue.getRevision(), ticket.getOwnerId(), ticket.getStatus().name()));
+            publishAlert(TicketAlertEvent.Kind.CALLED, ticket, queue, svc, counter.name());
+            alertVisitorsNearTurn(queue, svc);
             return new CommandResult<>(200, resp);
         });
     }
@@ -592,15 +606,10 @@ public class TicketingServiceImpl implements TicketingService {
     @Override
     public TicketResponse cancelTicket(UUID actorId, UUID ticketId) {
         return retryExecutor.execute(() -> {
-            // 1. Plain projection
-            UUID queueId = ticketRepository.findQueueIdById(ticketId)
-                    .orElseThrow(() -> ApiException.notFound("TICKET_NOT_FOUND", "Ticket not found."));
-
-            // 2. Lock queue -> ticket
-            DailyQueue queue = queueRepository.findByIdForUpdate(queueId)
-                    .orElseThrow(() -> ApiException.notFound("QUEUE_NOT_FOUND", "Queue not found."));
-            Ticket ticket = ticketRepository.findByIdForUpdate(ticketId)
-                    .orElseThrow(() -> ApiException.notFound("TICKET_NOT_FOUND", "Ticket not found."));
+            LockedTicket locked = lockTicket(ticketId);
+            UUID queueId = locked.queue().getId();
+            DailyQueue queue = locked.queue();
+            Ticket ticket = locked.ticket();
 
             if (!ticket.getOwnerId().equals(actorId)) {
                 throw ApiException.forbidden("FORBIDDEN", "Only the ticket owner can cancel this ticket.");
@@ -623,6 +632,7 @@ public class TicketingServiceImpl implements TicketingService {
             queueRepository.saveAndFlush(queue);
 
             eventPublisher.publishEvent(new QueueChangedEvent(queueId, queue.getRevision(), ticket.getOwnerId(), ticket.getStatus().name()));
+            alertVisitorsNearTurn(queue, configurationService.getService(queue.getServiceId()));
             return buildTicketResponse(ticket, queue);
         });
     }
@@ -630,12 +640,10 @@ public class TicketingServiceImpl implements TicketingService {
     @Override
     public TicketResponse startTicket(UUID actorId, UUID ticketId) {
         return retryExecutor.execute(() -> {
-            UUID queueId = ticketRepository.findQueueIdById(ticketId)
-                    .orElseThrow(() -> ApiException.notFound("TICKET_NOT_FOUND", "Ticket not found."));
-            DailyQueue queue = queueRepository.findByIdForUpdate(queueId)
-                    .orElseThrow(() -> ApiException.notFound("QUEUE_NOT_FOUND", "Queue not found."));
-            Ticket ticket = ticketRepository.findByIdForUpdate(ticketId)
-                    .orElseThrow(() -> ApiException.notFound("TICKET_NOT_FOUND", "Ticket not found."));
+            LockedTicket locked = lockTicket(ticketId);
+            UUID queueId = locked.queue().getId();
+            DailyQueue queue = locked.queue();
+            Ticket ticket = locked.ticket();
 
             if (queue.getStatus() == QueueStatus.FINALIZED) {
                 throw ApiException.conflict("QUEUE_FINALIZED", "Queue is finalized.");
@@ -643,7 +651,7 @@ public class TicketingServiceImpl implements TicketingService {
             if (ticket.getStatus() != TicketStatus.CALLED) {
                 throw ApiException.conflict("INVALID_TRANSITION", "Cannot start service for a ticket in status " + ticket.getStatus() + ".");
             }
-            requireCounterHolder(actorId, ticket.getCounterId());
+            requireCounterHolder(actorId, locked.counter());
 
             Instant now = clock.instant();
             ticket.startService(now);
@@ -662,12 +670,10 @@ public class TicketingServiceImpl implements TicketingService {
     @Override
     public TicketResponse completeTicket(UUID actorId, UUID ticketId) {
         return retryExecutor.execute(() -> {
-            UUID queueId = ticketRepository.findQueueIdById(ticketId)
-                    .orElseThrow(() -> ApiException.notFound("TICKET_NOT_FOUND", "Ticket not found."));
-            DailyQueue queue = queueRepository.findByIdForUpdate(queueId)
-                    .orElseThrow(() -> ApiException.notFound("QUEUE_NOT_FOUND", "Queue not found."));
-            Ticket ticket = ticketRepository.findByIdForUpdate(ticketId)
-                    .orElseThrow(() -> ApiException.notFound("TICKET_NOT_FOUND", "Ticket not found."));
+            LockedTicket locked = lockTicket(ticketId);
+            UUID queueId = locked.queue().getId();
+            DailyQueue queue = locked.queue();
+            Ticket ticket = locked.ticket();
 
             if (queue.getStatus() == QueueStatus.FINALIZED) {
                 throw ApiException.conflict("QUEUE_FINALIZED", "Queue is finalized.");
@@ -675,7 +681,7 @@ public class TicketingServiceImpl implements TicketingService {
             if (ticket.getStatus() != TicketStatus.IN_SERVICE) {
                 throw ApiException.conflict("INVALID_TRANSITION", "Cannot complete a ticket in status " + ticket.getStatus() + ".");
             }
-            requireCounterHolder(actorId, ticket.getCounterId());
+            requireCounterHolder(actorId, locked.counter());
 
             Instant now = clock.instant();
             ticket.complete(now);
@@ -699,12 +705,10 @@ public class TicketingServiceImpl implements TicketingService {
         String trimmedReason = reason.trim();
 
         return retryExecutor.execute(() -> {
-            UUID queueId = ticketRepository.findQueueIdById(ticketId)
-                    .orElseThrow(() -> ApiException.notFound("TICKET_NOT_FOUND", "Ticket not found."));
-            DailyQueue queue = queueRepository.findByIdForUpdate(queueId)
-                    .orElseThrow(() -> ApiException.notFound("QUEUE_NOT_FOUND", "Queue not found."));
-            Ticket ticket = ticketRepository.findByIdForUpdate(ticketId)
-                    .orElseThrow(() -> ApiException.notFound("TICKET_NOT_FOUND", "Ticket not found."));
+            LockedTicket locked = lockTicket(ticketId);
+            UUID queueId = locked.queue().getId();
+            DailyQueue queue = locked.queue();
+            Ticket ticket = locked.ticket();
 
             if (queue.getStatus() == QueueStatus.FINALIZED) {
                 throw ApiException.conflict("QUEUE_FINALIZED", "Queue is finalized.");
@@ -712,7 +716,7 @@ public class TicketingServiceImpl implements TicketingService {
             if (ticket.getStatus() != TicketStatus.CALLED) {
                 throw ApiException.conflict("INVALID_TRANSITION", "Cannot mark a ticket missed in status " + ticket.getStatus() + ".");
             }
-            requireCounterHolder(actorId, ticket.getCounterId());
+            requireCounterHolder(actorId, locked.counter());
 
             Instant now = clock.instant();
             Instant deadline = ticket.getCalledAt().plusSeconds(queue.getGraceSeconds());
@@ -729,6 +733,8 @@ public class TicketingServiceImpl implements TicketingService {
             queueRepository.saveAndFlush(queue);
 
             eventPublisher.publishEvent(new QueueChangedEvent(queueId, queue.getRevision(), ticket.getOwnerId(), ticket.getStatus().name()));
+            publishAlert(TicketAlertEvent.Kind.MISSED, ticket, queue,
+                    configurationService.getService(queue.getServiceId()), locked.counter().name());
             return buildTicketResponse(ticket, queue);
         });
     }
@@ -736,12 +742,10 @@ public class TicketingServiceImpl implements TicketingService {
     @Override
     public TicketResponse recallTicket(UUID actorId, UUID ticketId) {
         return retryExecutor.execute(() -> {
-            UUID queueId = ticketRepository.findQueueIdById(ticketId)
-                    .orElseThrow(() -> ApiException.notFound("TICKET_NOT_FOUND", "Ticket not found."));
-            DailyQueue queue = queueRepository.findByIdForUpdate(queueId)
-                    .orElseThrow(() -> ApiException.notFound("QUEUE_NOT_FOUND", "Queue not found."));
-            Ticket ticket = ticketRepository.findByIdForUpdate(ticketId)
-                    .orElseThrow(() -> ApiException.notFound("TICKET_NOT_FOUND", "Ticket not found."));
+            LockedTicket locked = lockTicket(ticketId);
+            UUID queueId = locked.queue().getId();
+            DailyQueue queue = locked.queue();
+            Ticket ticket = locked.ticket();
 
             ServiceSummary svc = configurationService.getService(queue.getServiceId());
             identityService.requireStaffForDepartment(actorId, svc.departmentId());
@@ -779,6 +783,7 @@ public class TicketingServiceImpl implements TicketingService {
             queueRepository.saveAndFlush(queue);
 
             eventPublisher.publishEvent(new QueueChangedEvent(queueId, queue.getRevision(), ticket.getOwnerId(), ticket.getStatus().name()));
+            alertVisitorsNearTurn(queue, svc);
             return buildTicketResponse(ticket, queue);
         });
     }
@@ -789,12 +794,10 @@ public class TicketingServiceImpl implements TicketingService {
             throw ApiException.badRequest("INVALID_RATING", "Rating must be between 1 and 5.");
         }
         return retryExecutor.execute(() -> {
-            UUID queueId = ticketRepository.findQueueIdById(ticketId)
-                    .orElseThrow(() -> ApiException.notFound("TICKET_NOT_FOUND", "Ticket not found."));
-            DailyQueue queue = queueRepository.findByIdForUpdate(queueId)
-                    .orElseThrow(() -> ApiException.notFound("QUEUE_NOT_FOUND", "Queue not found."));
-            Ticket ticket = ticketRepository.findByIdForUpdate(ticketId)
-                    .orElseThrow(() -> ApiException.notFound("TICKET_NOT_FOUND", "Ticket not found."));
+            LockedTicket locked = lockTicket(ticketId);
+            UUID queueId = locked.queue().getId();
+            DailyQueue queue = locked.queue();
+            Ticket ticket = locked.ticket();
 
             if (!ticket.getOwnerId().equals(actorId)) {
                 throw ApiException.forbidden("FORBIDDEN", "Only the ticket owner can submit feedback.");
@@ -818,14 +821,52 @@ public class TicketingServiceImpl implements TicketingService {
     // Helpers
     // -------------------------------------------------------------------------
 
-    private void requireCounterHolder(UUID actorId, UUID counterId) {
-        if (counterId == null) {
+    private record LockedTicket(DailyQueue queue, CounterSummary counter, Ticket ticket) {}
+
+    /** Locks queue, then counter, then ticket. Only plain projections run before each lock. */
+    private LockedTicket lockTicket(UUID ticketId) {
+        UUID queueId = ticketRepository.findQueueIdById(ticketId)
+                .orElseThrow(() -> ApiException.notFound("TICKET_NOT_FOUND", "Ticket not found."));
+        DailyQueue queue = queueRepository.findByIdForUpdate(queueId)
+                .orElseThrow(() -> ApiException.notFound("QUEUE_NOT_FOUND", "Queue not found."));
+        // The queue lock is held, so the ticket cannot move to another counter after this read.
+        CounterSummary counter = ticketRepository.findCounterIdById(ticketId)
+                .map(configurationService::lockCounter)
+                .orElse(null);
+        Ticket ticket = ticketRepository.findByIdForUpdate(ticketId)
+                .orElseThrow(() -> ApiException.notFound("TICKET_NOT_FOUND", "Ticket not found."));
+        return new LockedTicket(queue, counter, ticket);
+    }
+
+    private void requireCounterHolder(UUID actorId, CounterSummary counter) {
+        if (counter == null) {
             throw ApiException.conflict("COUNTER_MISSING", "Ticket is not assigned to a counter.");
         }
-        CounterSummary counter = configurationService.lockCounter(counterId);
         if (!counter.open() || counter.currentOperatorId() == null || !counter.currentOperatorId().equals(actorId)) {
             throw ApiException.forbidden("COUNTER_NOT_HELD", "Only the operator holding this counter can perform this action.");
         }
+        // Someone removed from the department may still be recorded as the holder.
+        identityService.requireStaffForDepartment(
+                actorId, configurationService.getService(counter.serviceId()).departmentId());
+    }
+
+    /** Tells the visitors with two or fewer people ahead. Repeats are dropped by the notifications module. */
+    private void alertVisitorsNearTurn(DailyQueue queue, ServiceSummary svc) {
+        if (queue.getStatus() != QueueStatus.OPEN && queue.getStatus() != QueueStatus.CLOSED) {
+            return;
+        }
+        ticketRepository.findFrontOfLine(queue.getId(), PageRequest.of(0, 3))
+                .forEach(t -> publishAlert(TicketAlertEvent.Kind.NEAR_TURN, t, queue, svc, null));
+    }
+
+    private void publishAlert(
+            TicketAlertEvent.Kind kind, Ticket t, DailyQueue queue, ServiceSummary svc, String counterName) {
+        Instant arriveBy = kind == TicketAlertEvent.Kind.CALLED
+                ? t.getCalledAt().plusSeconds(queue.getGraceSeconds())
+                : null;
+        eventPublisher.publishEvent(new TicketAlertEvent(
+                kind, t.getId(), t.getOwnerId(), t.getEnteredAt(), t.getCode(), svc.name(),
+                counterName, arriveBy, t.getRecallCount()));
     }
 
     private Optional<UUID> findQueueIdToLockForService(UUID serviceId) {
@@ -880,7 +921,7 @@ public class TicketingServiceImpl implements TicketingService {
                 ? identityService.getUser(counter.currentOperatorId()).displayName()
                 : null;
         Ticket active = ticketRepository.findActiveByCounterId(counter.id()).orElse(null);
-        TicketResponse activeView = (active != null && queue != null)
+        TicketResponse activeView = (active != null && queue != null && active.getQueueId().equals(queue.getId()))
                 ? buildTicketResponse(active, queue)
                 : (active != null ? buildTicketResponse(active, queueRepository.findById(active.getQueueId()).orElseThrow()) : null);
         long waiting = queue != null ? ticketRepository.countByQueueIdAndStatus(queue.getId(), TicketStatus.WAITING) : 0L;

@@ -1,5 +1,6 @@
 package com.queueless.reporting;
 
+import com.queueless.common.error.ApiException;
 import com.queueless.configuration.service.ConfigurationService;
 import com.queueless.configuration.service.ConfigurationService.ServiceSummary;
 import com.queueless.identity.service.IdentityService;
@@ -17,9 +18,9 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 
 @Service
@@ -46,11 +47,15 @@ public class ReportingService {
         ServiceSummary svc = configurationService.getService(serviceId);
         identityService.requireStaffForDepartment(actorId, svc.departmentId());
 
+        if (fromDate.isAfter(toDate)) {
+            throw ApiException.badRequest("INVALID_DATE_RANGE", "The start date must not be after the end date.");
+        }
+
         StringBuilder where = new StringBuilder(" WHERE q.service_id = ? AND q.local_date BETWEEN ? AND ? ");
         List<Object> params = new ArrayList<>();
         params.add(uuidToBytes(serviceId));
-        params.add(java.sql.Date.valueOf(fromDate));
-        params.add(java.sql.Date.valueOf(toDate));
+        params.add(fromDate);
+        params.add(toDate);
         if (counterId != null) {
             where.append(" AND t.counter_id = ? ");
             params.add(uuidToBytes(counterId));
@@ -88,8 +93,8 @@ public class ReportingService {
         double totalServiceMinutes = 0.0;
         long serviceSamples = 0;
 
-        Map<String, Long> completedByCounter = new LinkedHashMap<>();
-        Map<Integer, Long> joinsByLocalHour = new LinkedHashMap<>();
+        Map<String, Long> completedByCounter = new TreeMap<>();
+        Map<Integer, Long> joinsByLocalHour = new TreeMap<>();
 
         for (TicketRow r : rows) {
             int hour = r.createdAt().atZone(zoneId).getHour();

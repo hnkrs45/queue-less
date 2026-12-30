@@ -1,6 +1,22 @@
 # QueueLess — Progress Log
 
-Last updated: 2026-12-25
+Last updated: 2026-12-30
+
+## Review of 30 December 2026 (branch `alerts-and-fixes`)
+
+**Fixed:** opening hours stored shifted by the computer's time zone; no service or administrator on an empty production database; malformed or missing input returning 500; an unfinished earlier day becoming unreachable; the ticket page breaking on Android when called; pages going blank during an outage; no live updates on the desk and admin screens; removed staff still able to act on a held counter; instant sign-out on a device with a fast clock; no limit on failed sign-ins.
+
+**Added:** email alerts (Brevo) with a confirmed address, phone and browser push alerts, an alert outbox (V13 to V15), admin screens for services, counters, counter reassignment, staff and full reports, a page for unknown addresses, `scripts/generate-keys.mjs`, a browser test job in CI. No new dependency.
+
+**Checked on a private, temporary MySQL 26.7.0:**
+- `./backend/mvnw -f backend/pom.xml -B test`: 48/48 passed.
+- `npm --prefix frontend run build`: passed.
+- `npm --prefix frontend run test:e2e`: 12/12 passed (visit, missed turn, cancellation, lost connection, email alert to a stand-in server, session expiry, admin setup, public pages, push display).
+- Production profile on an empty database with generated keys, then `scripts/rehearsal.mjs`: 20 served, 0 duplicates, slowest call visible over REST in 26 ms. Tickets survived a restart.
+
+**NOT RUN:** GitHub Actions, both Docker files, TiDB, a real Brevo email, a push message through a real phone.
+
+The sections below describe the first version.
 
 ## Built
 - `AGENTS.md` saved at repo root (Java 25 / Spring Boot 4.2.1 / MySQL / TiDB Cloud Starter).

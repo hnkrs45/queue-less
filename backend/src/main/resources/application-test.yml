@@ -13,6 +13,8 @@ spring:
       ddl-auto: validate
     properties:
       hibernate:
+        type:
+          java_time_use_direct_jdbc: true
         jdbc:
           time_zone: UTC
   flyway:
