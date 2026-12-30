@@ -4,6 +4,7 @@ import { Layout } from './components/Layout'
 import { AdminConsolePage } from './pages/AdminConsolePage'
 import { AuthPage } from './pages/AuthPage'
 import { MyTicketsPage } from './pages/MyTicketsPage'
+import { NotFoundPage } from './pages/NotFoundPage'
 import { OperatorDeskPage } from './pages/OperatorDeskPage'
 import { PublicBoardPage } from './pages/PublicBoardPage'
 import { QrPrintPage } from './pages/QrPrintPage'
@@ -26,6 +27,7 @@ export function App() {
             <Route path="/desk" element={<OperatorDeskPage />} />
             <Route path="/admin" element={<AdminConsolePage />} />
             <Route path="/admin/services/:id/qr" element={<QrPrintPage />} />
+            <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </Layout>
       </BrowserRouter>

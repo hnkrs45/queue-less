@@ -2,15 +2,17 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
+const backend = process.env.BACKEND_URL || 'http://localhost:8080'
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://localhost:8080',
-      '/health': 'http://localhost:8080',
+      '/api': backend,
+      '/health': backend,
       '/ws': {
-        target: 'ws://localhost:8080',
+        target: backend.replace('http', 'ws'),
         ws: true
       }
     }

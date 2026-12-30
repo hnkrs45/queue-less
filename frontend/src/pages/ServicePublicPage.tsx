@@ -22,13 +22,15 @@ export function ServicePublicPage() {
   const joinKeyRef = useRef<string | null>(null)
 
   const load = useCallback(async () => {
-    if (!id) return
+    if (!id) return false
     try {
       const data = await apiFetchWithRetry<ServicePublicResponse>(`/api/v1/services/${id}`)
       setService(data)
       setError(null)
+      return true
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Unable to load service status.')
+      return false
     } finally {
       setLoading(false)
     }
@@ -41,7 +43,7 @@ export function ServicePublicPage() {
   const { connected, lastUpdated } = useLiveQueue({
     queueId: service?.todayQueue?.id ?? null,
     currentRevision: service?.todayQueue?.revision ?? 0,
-    onRefreshNeeded: () => void load(),
+    onRefreshNeeded: load,
   })
 
   const handleJoin = async () => {
@@ -79,7 +81,7 @@ export function ServicePublicPage() {
   }
 
   if (loading) return <p role="status" className="text-slate-600">Loading service…</p>
-  if (error || !service) {
+  if (!service) {
     return (
       <div role="alert" className="bg-red-50 border border-red-300 rounded-lg p-4 text-red-900">
         <p className="mb-3">{error || 'Service not found.'}</p>
@@ -90,7 +92,8 @@ export function ServicePublicPage() {
     )
   }
 
-  const q = service.todayQueue
+  // Until staff finish an earlier day, the server still returns that day's queue. Nobody can join it.
+  const q = service.todayQueue?.localDate === service.currentLocalDate ? service.todayQueue : null
   const canJoin = Boolean(
     q && q.status === 'OPEN' && service.withinOperatingHours && q.issuedCount < q.dailyCapacity
   )
@@ -116,7 +119,7 @@ export function ServicePublicPage() {
           </div>
           <div>
             <dt className="text-slate-600">Waiting now</dt>
-            <dd className="text-2xl font-bold text-slate-900">{service.waitingCount}</dd>
+            <dd className="text-2xl font-bold text-slate-900">{q ? service.waitingCount : 0}</dd>
           </div>
           <div>
             <dt className="text-slate-600">Estimated wait</dt>
@@ -134,7 +137,7 @@ export function ServicePublicPage() {
           </div>
         )}
 
-        <p className="text-xs text-slate-500 mt-4">
+        <p className="text-xs text-slate-600 mt-4">
           {connected ? 'Live updates connected' : `Disconnected — polling every 15s · Last updated ${lastUpdated}`}
         </p>
 

@@ -122,6 +122,7 @@ export function AuthPage() {
             type="password"
             required
             minLength={mode === 'register' ? 8 : 1}
+            maxLength={mode === 'register' ? 72 : undefined}
             autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
             value={password}
             onChange={(e) => setPassword(e.target.value)}

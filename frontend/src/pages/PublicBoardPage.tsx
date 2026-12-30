@@ -12,13 +12,15 @@ export function PublicBoardPage() {
   const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
-    if (!id) return
+    if (!id) return false
     try {
       const data = await apiFetchWithRetry<PublicBoardResponse>(`/api/v1/queues/${id}/board`)
-      setBoard(data)
+      setBoard((prev) => (prev && data.queueId === prev.queueId && data.revision < prev.revision ? prev : data))
       setError(null)
+      return true
     } catch {
       setError('Unable to load the public board.')
+      return false
     } finally {
       setLoading(false)
     }
@@ -31,11 +33,11 @@ export function PublicBoardPage() {
   const { connected, lastUpdated } = useLiveQueue({
     queueId: id ?? null,
     currentRevision: board?.revision ?? 0,
-    onRefreshNeeded: () => void load(),
+    onRefreshNeeded: load,
   })
 
   if (loading) return <p role="status" className="text-slate-600">Loading board…</p>
-  if (error || !board) return <p role="alert" className="text-red-800">{error || 'Board not found.'}</p>
+  if (!board) return <p role="alert" className="text-red-800">{error || 'Board not found.'}</p>
 
   return (
     <section className="space-y-6">
@@ -64,7 +66,7 @@ export function PublicBoardPage() {
               <p className="text-4xl font-extrabold font-mono text-blue-900 mt-2">
                 {c.ticketCode ?? '—'}
               </p>
-              <p className="text-xs text-slate-500 mt-1 uppercase">{c.ticketStatus}</p>
+              <p className="text-xs text-slate-600 mt-1 uppercase">{c.ticketStatus.replace('_', ' ')}</p>
             </div>
           ))}
         </div>

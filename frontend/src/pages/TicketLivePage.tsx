@@ -2,9 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ApiClientError, apiFetch, apiFetchWithRetry } from '../api'
 import { useAuth } from '../auth'
+import { AlertsPanel } from '../components/AlertsPanel'
 import { StatusBadge } from '../components/StatusBadge'
+import { notifyFromPage } from '../push'
+import { minutesAndSeconds } from '../time'
 import type { TicketResponse } from '../types'
 import { useLiveQueue } from '../useLiveQueue'
+import { useSecondsLeft } from '../useSecondsLeft'
 
 export function TicketLivePage() {
   const { id } = useParams<{ id: string }>()
@@ -16,16 +20,18 @@ export function TicketLivePage() {
   const [error, setError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [countdown, setCountdown] = useState<string | null>(null)
+  const [cancelConfirming, setCancelConfirming] = useState(false)
   const [returnPromptShown, setReturnPromptShown] = useState(false)
   const [rating, setRating] = useState<number>(5)
   const [comment, setComment] = useState('')
   const [feedbackSent, setFeedbackSent] = useState(false)
-  const [notifPerm, setNotifPerm] = useState<string>(() =>
-    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
-  )
-
   const alertedEntryRef = useRef<string | null>(null)
+  const alertedCallRef = useRef<string | null>(null)
+  // True when the server alerts this device itself, so the page must not repeat it.
+  const deviceAlertsRef = useRef(false)
+  const onDeviceAlerts = useCallback((on: boolean) => {
+    deviceAlertsRef.current = on
+  }, [])
 
   useEffect(() => {
     if (!user) {
@@ -34,10 +40,10 @@ export function TicketLivePage() {
   }, [user, id, navigate])
 
   const load = useCallback(async () => {
-    if (!id || !token) return
+    if (!id || !token) return false
     try {
       const data = await apiFetchWithRetry<TicketResponse>(`/api/v1/tickets/${id}`)
-      setTicket(data)
+      setTicket((prev) => (prev?.id === data.id && data.queueRevision < prev.queueRevision ? prev : data))
       setError(null)
       if (data.feedbackRating != null) setFeedbackSent(true)
 
@@ -51,19 +57,21 @@ export function TicketLivePage() {
       ) {
         alertedEntryRef.current = entryKey
         setReturnPromptShown(true)
-        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-          new Notification(`QueueLess: ${data.code}`, {
-            body: `Almost your turn (${data.peopleAhead} ahead). Please head toward the desk.`,
-          })
+        if (!deviceAlertsRef.current) {
+          void notifyFromPage(`${data.code}: almost your turn`, 'Two or fewer people are ahead of you. Please head back.')
         }
       }
-      if (data.status === 'CALLED' && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        new Notification(`QueueLess: ${data.code} CALLED`, {
-          body: `Please go to ${data.counterName ?? 'the counter'} now.`,
-        })
+      const callKey = `${data.id}:${data.calledAt}`
+      if (data.status === 'CALLED' && alertedCallRef.current !== callKey) {
+        alertedCallRef.current = callKey
+        if (!deviceAlertsRef.current) {
+          void notifyFromPage(`${data.code}: it is your turn`, `Please go to ${data.counterName ?? 'the counter'} now.`)
+        }
       }
+      return true
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Unable to load ticket.')
+      return false
     } finally {
       setLoading(false)
     }
@@ -78,31 +86,13 @@ export function TicketLivePage() {
     token,
     subscribePrivate: true,
     currentRevision: ticket?.queueRevision ?? 0,
-    onRefreshNeeded: () => void load(),
+    onRefreshNeeded: load,
   })
 
-  // Countdown based on server deadline while CALLED
-  useEffect(() => {
-    if (!ticket || ticket.status !== 'CALLED' || !ticket.missDeadlineAt) {
-      setCountdown(null)
-      return
-    }
-    const offsetMs = Date.parse(ticket.serverTime) - Date.now()
-    const deadlineMs = Date.parse(ticket.missDeadlineAt)
-    const tick = () => {
-      const remainingSec = Math.ceil((deadlineMs - (Date.now() + offsetMs)) / 1000)
-      if (remainingSec <= 0) {
-        setCountdown('Grace period elapsed')
-      } else {
-        const m = Math.floor(remainingSec / 60)
-        const s = remainingSec % 60
-        setCountdown(`${m}:${String(s).padStart(2, '0')}`)
-      }
-    }
-    tick()
-    const timer = window.setInterval(tick, 1000)
-    return () => window.clearInterval(timer)
-  }, [ticket])
+  const secondsLeft = useSecondsLeft(
+    ticket?.status === 'CALLED' ? ticket.missDeadlineAt : null,
+    ticket?.serverTime ?? null
+  )
 
   const handleCancel = async () => {
     if (!ticket) return
@@ -139,15 +129,9 @@ export function TicketLivePage() {
     }
   }
 
-  const enableNotifications = async () => {
-    if (typeof Notification === 'undefined') return
-    const result = await Notification.requestPermission()
-    setNotifPerm(result)
-  }
-
   if (!user) return null
   if (loading) return <p role="status" className="text-slate-600">Loading your ticket…</p>
-  if (error || !ticket) {
+  if (!ticket) {
     return (
       <div role="alert" className="bg-red-50 border border-red-300 rounded-lg p-4 text-red-900">
         <p className="mb-3">{error || 'Ticket not found.'}</p>
@@ -176,7 +160,23 @@ export function TicketLivePage() {
         <div role="alert" className="bg-emerald-50 border-2 border-emerald-600 text-emerald-950 rounded-xl p-5 text-center space-y-1">
           <p className="text-sm font-semibold uppercase tracking-wide">Your turn!</p>
           <p className="text-2xl font-bold">Go to {ticket.counterName ?? 'assigned counter'}</p>
-          {countdown && <p className="text-sm font-mono">Time remaining: {countdown}</p>}
+          {secondsLeft !== null && (
+            <p className="text-sm font-mono">
+              {secondsLeft > 0 ? `Time remaining: ${minutesAndSeconds(secondsLeft)}` : 'Your time is up. Go now, before the desk moves on.'}
+            </p>
+          )}
+        </div>
+      )}
+
+      {ticket.status === 'MISSED' && (
+        <div role="alert" className="bg-red-50 border border-red-300 text-red-950 rounded-xl p-4 text-sm">
+          <p className="font-bold">You missed your turn.</p>
+          <p>
+            {ticket.recallCount === 0
+              ? 'Speak to the desk. Staff can put you back in the queue once today.'
+              : 'This ticket cannot be called again. You can take a new one while the queue is open.'}{' '}
+            <Link to={`/services/${ticket.serviceId}`} className="underline">Go to {ticket.serviceName}</Link>
+          </p>
         </div>
       )}
 
@@ -231,23 +231,37 @@ export function TicketLivePage() {
 
         {(ticket.status === 'WAITING' || ticket.status === 'CALLED') && (
           <div className="space-y-2 pt-2">
-            {notifPerm === 'default' && (
+            {cancelConfirming ? (
+              <div className="bg-red-50 border border-red-300 rounded-lg p-4 space-y-3 text-left">
+                <p className="text-sm font-medium text-red-950">Give up your place? You would go to the end of the queue if you join again.</p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleCancel()}
+                    className="bg-red-700 hover:bg-red-800 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm font-semibold cursor-pointer"
+                  >
+                    {busy ? 'Cancelling…' : 'Yes, cancel ticket'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setCancelConfirming(false)}
+                    className="border border-slate-300 bg-white px-4 py-2 rounded-lg text-sm cursor-pointer"
+                  >
+                    Keep my place
+                  </button>
+                </div>
+              </div>
+            ) : (
               <button
                 type="button"
-                onClick={() => void enableNotifications()}
-                className="w-full border border-blue-300 bg-blue-50 text-blue-900 hover:bg-blue-100 font-medium py-2 rounded-lg text-sm cursor-pointer"
+                onClick={() => setCancelConfirming(true)}
+                className="w-full border border-red-300 text-red-800 hover:bg-red-50 font-medium py-2 rounded-lg text-sm cursor-pointer"
               >
-                Enable browser notifications
+                Cancel ticket
               </button>
             )}
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleCancel()}
-              className="w-full border border-red-300 text-red-800 hover:bg-red-50 disabled:opacity-50 font-medium py-2 rounded-lg text-sm cursor-pointer"
-            >
-              {busy ? 'Cancelling…' : 'Cancel ticket'}
-            </button>
           </div>
         )}
 
@@ -304,6 +318,8 @@ export function TicketLivePage() {
           </Link>
         </div>
       </div>
+
+      {(ticket.status === 'WAITING' || ticket.status === 'CALLED') && <AlertsPanel onDeviceAlerts={onDeviceAlerts} />}
     </section>
   )
 }

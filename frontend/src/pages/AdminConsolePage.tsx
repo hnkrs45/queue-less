@@ -1,14 +1,21 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ApiClientError, apiFetch, apiFetchWithRetry } from '../api'
 import { useAuth } from '../auth'
 import { StatusBadge } from '../components/StatusBadge'
+import { formatCampusTime } from '../time'
+import { useLiveQueue } from '../useLiveQueue'
+import { ReportPanel } from './admin/ReportPanel'
+import { ServiceSetup } from './admin/ServiceSetup'
+import { StaffSetup } from './admin/StaffSetup'
+import type { Run } from './admin/ui'
 import type {
   Department,
+  DeskCounterView,
   QueueEventView,
-  ReportResponse,
   ServicePublicResponse,
   ServiceSummary,
+  StaffAssignment,
   UserView,
 } from '../types'
 
@@ -22,7 +29,8 @@ export function AdminConsolePage() {
   const [serviceDetail, setServiceDetail] = useState<ServicePublicResponse | null>(null)
   const [events, setEvents] = useState<QueueEventView[]>([])
   const [users, setUsers] = useState<UserView[]>([])
-  const [report, setReport] = useState<ReportResponse | null>(null)
+  const [assignments, setAssignments] = useState<StaffAssignment[]>([])
+  const [counters, setCounters] = useState<DeskCounterView[]>([])
 
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
@@ -31,12 +39,6 @@ export function AdminConsolePage() {
   // Forms
   const [pauseReason, setPauseReason] = useState('')
   const [finalizeConfirming, setFinalizeConfirming] = useState(false)
-  const [newDeptName, setNewDeptName] = useState('')
-  const [assignUserId, setAssignUserId] = useState('')
-  const [assignDeptId, setAssignDeptId] = useState('')
-  const [assignRole, setAssignRole] = useState<'OPERATOR' | 'ADMIN'>('OPERATOR')
-  const [reportFrom, setReportFrom] = useState(() => new Date().toISOString().slice(0, 10))
-  const [reportTo, setReportTo] = useState(() => new Date().toISOString().slice(0, 10))
 
   useEffect(() => {
     if (!user) {
@@ -46,24 +48,26 @@ export function AdminConsolePage() {
 
   const loadBase = useCallback(async () => {
     try {
-      const [depts, svcs, usrs] = await Promise.all([
+      const [depts, svcs, usrs, staff, desks] = await Promise.all([
         apiFetchWithRetry<Department[]>('/api/v1/departments'),
         apiFetchWithRetry<ServiceSummary[]>('/api/v1/services'),
         apiFetchWithRetry<UserView[]>('/api/v1/users'),
+        apiFetchWithRetry<StaffAssignment[]>('/api/v1/staff-assignments'),
+        apiFetchWithRetry<DeskCounterView[]>('/api/v1/me/counters'),
       ])
       setDepartments(depts)
       setServices(svcs)
       setUsers(usrs)
+      setAssignments(staff)
+      setCounters(desks)
       setSelectedServiceId((prev) => prev || svcs[0]?.id || '')
-      setAssignDeptId((prev) => prev || depts[0]?.id || '')
-      setAssignUserId((prev) => prev || usrs[0]?.id || '')
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Unable to load admin data.')
     }
   }, [])
 
   const loadServiceDetail = useCallback(async (svcId: string) => {
-    if (!svcId) return
+    if (!svcId) return false
     try {
       const detail = await apiFetchWithRetry<ServicePublicResponse>(`/api/v1/services/${svcId}`)
       setServiceDetail(detail)
@@ -73,8 +77,10 @@ export function AdminConsolePage() {
       } else {
         setEvents([])
       }
+      return true
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Unable to load service details.')
+      return false
     }
   }, [])
 
@@ -88,6 +94,15 @@ export function AdminConsolePage() {
     }
   }, [user, isAdmin, selectedServiceId, loadServiceDetail])
 
+  const { connected, lastUpdated } = useLiveQueue({
+    queueId: serviceDetail?.todayQueue?.id ?? null,
+    currentRevision: serviceDetail?.todayQueue?.revision ?? 0,
+    onRefreshNeeded: async () => {
+      void loadBase()
+      return loadServiceDetail(selectedServiceId)
+    },
+  })
+
   if (!user) return null
   if (!isAdmin) {
     return (
@@ -97,17 +112,19 @@ export function AdminConsolePage() {
     )
   }
 
-  const run = async (fn: () => Promise<void>, okMsg?: string) => {
+  const run: Run = async (action, done) => {
     setBusy(true)
     setError(null)
     setMessage(null)
     try {
-      await fn()
-      if (okMsg) setMessage(okMsg)
+      await action()
+      setMessage(done)
       await loadBase()
       if (selectedServiceId) await loadServiceDetail(selectedServiceId)
+      return true
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Action failed.')
+      setError(err instanceof ApiClientError ? err.message : 'That did not work. Please try again.')
+      return false
     } finally {
       setBusy(false)
     }
@@ -115,49 +132,15 @@ export function AdminConsolePage() {
 
   const q = serviceDetail?.todayQueue ?? null
 
-  const createDept = (e: React.FormEvent) => {
-    e.preventDefault()
-    void run(async () => {
-      await apiFetch('/api/v1/departments', {
-        method: 'POST',
-        body: JSON.stringify({ name: newDeptName.trim() }),
-      })
-      setNewDeptName('')
-    }, 'Department created.')
-  }
-
-  const assignStaff = (e: React.FormEvent) => {
-    e.preventDefault()
-    void run(async () => {
-      await apiFetch('/api/v1/staff-assignments', {
-        method: 'POST',
-        body: JSON.stringify({
-          userId: assignUserId,
-          departmentId: assignRole === 'OPERATOR' ? assignDeptId : null,
-          role: assignRole,
-        }),
-      })
-    }, 'Staff assignment saved.')
-  }
-
-  const loadReport = async () => {
-    if (!selectedServiceId) return
-    setError(null)
-    try {
-      const data = await apiFetch<ReportResponse>(
-        `/api/v1/reports?serviceId=${selectedServiceId}&from=${reportFrom}&to=${reportTo}`
-      )
-      setReport(data)
-    } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Could not load report.')
-    }
-  }
+  const earlierDay = q !== null && q.localDate !== serviceDetail?.currentLocalDate
+  const service = services.find((s) => s.id === selectedServiceId) ?? null
+  const serviceCounters = counters.filter((c) => c.serviceId === selectedServiceId)
 
   return (
     <section className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Admin Console</h1>
-        <p className="text-sm text-slate-600">Manage queues, activity logs, QR posters, staff assignments, and reports.</p>
+        <p className="text-sm text-slate-600">Run the day, read reports, and set up services, counters and staff.</p>
       </div>
 
       {error && <div role="alert" className="bg-red-50 border border-red-300 text-red-900 rounded-lg px-4 py-3 text-sm">{error}</div>}
@@ -205,6 +188,11 @@ export function AdminConsolePage() {
         </div>
 
         <div className="border-t border-slate-200 pt-4 space-y-4">
+          {earlierDay && (
+            <p className="bg-amber-50 border border-amber-400 text-amber-950 rounded-lg px-4 py-3 text-sm">
+              This queue is from {q.localDate}. Close and finalize it, then open today’s queue.
+            </p>
+          )}
           {!q ? (
             <button
               type="button"
@@ -227,6 +215,10 @@ export function AdminConsolePage() {
                 <span>Waiting: <strong>{q.waitingCount}</strong></span>
                 <span>Revision: <strong className="font-mono">{q.revision}</strong></span>
               </div>
+
+              <p className="text-xs text-slate-600">
+                {connected ? 'Live updates connected' : `Not live. Last updated ${lastUpdated}`}
+              </p>
 
               {q.status !== 'FINALIZED' && (
                 <div className="flex flex-wrap gap-2 items-center">
@@ -252,6 +244,8 @@ export function AdminConsolePage() {
                     <>
                       <input
                         type="text"
+                        aria-label="Pause reason (required)"
+                        maxLength={280}
                         placeholder="Pause reason (required)"
                         value={pauseReason}
                         onChange={(e) => setPauseReason(e.target.value)}
@@ -353,7 +347,7 @@ export function AdminConsolePage() {
                 <tr className="border-b border-slate-200 text-slate-600">
                   <th className="py-2 pr-3">Action</th>
                   <th className="py-2 pr-3">Actor</th>
-                  <th className="py-2 pr-3">Time (UTC)</th>
+                  <th className="py-2 pr-3">Time (IST)</th>
                   <th className="py-2">Reason</th>
                 </tr>
               </thead>
@@ -362,7 +356,7 @@ export function AdminConsolePage() {
                   <tr key={ev.id} className="border-b border-slate-100">
                     <td className="py-2 pr-3 font-mono text-xs">{ev.action}</td>
                     <td className="py-2 pr-3">{ev.actorDisplayName}</td>
-                    <td className="py-2 pr-3 font-mono text-xs">{ev.occurredAt}</td>
+                    <td className="py-2 pr-3 font-mono text-xs">{formatCampusTime(ev.occurredAt)}</td>
                     <td className="py-2 text-slate-700">{ev.reason ?? '—'}</td>
                   </tr>
                 ))}
@@ -372,80 +366,26 @@ export function AdminConsolePage() {
         )}
       </div>
 
-      {/* Reports */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-4">
-        <h2 className="text-lg font-bold text-slate-900">Reports</h2>
-        <div className="flex flex-wrap gap-3 items-end">
-          <div>
-            <label htmlFor="rep-from" className="block text-xs text-slate-600 mb-1">From</label>
-            <input id="rep-from" type="date" value={reportFrom} onChange={(e) => setReportFrom(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm" />
-          </div>
-          <div>
-            <label htmlFor="rep-to" className="block text-xs text-slate-600 mb-1">To</label>
-            <input id="rep-to" type="date" value={reportTo} onChange={(e) => setReportTo(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm" />
-          </div>
-          <button
-            type="button"
-            onClick={() => void loadReport()}
-            className="bg-blue-700 hover:bg-blue-800 text-white px-4 py-1.5 rounded-lg text-sm font-semibold cursor-pointer"
-          >
-            Run report
-          </button>
-        </div>
+      {selectedServiceId && <ReportPanel key={selectedServiceId} serviceId={selectedServiceId} counters={serviceCounters} />}
 
-        {report && (
-          <dl className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-slate-100 text-sm">
-            <div><dt className="text-slate-600">Issued</dt><dd className="text-xl font-bold">{report.issuedTickets}</dd></div>
-            <div><dt className="text-slate-600">Completed</dt><dd className="text-xl font-bold">{report.completedTickets}</dd></div>
-            <div><dt className="text-slate-600">Mean wait (min)</dt><dd className="text-xl font-bold">{report.meanWaitMinutes ?? '—'}</dd></div>
-            <div><dt className="text-slate-600">Mean service (min)</dt><dd className="text-xl font-bold">{report.meanServiceMinutes ?? '—'}</dd></div>
-            <div><dt className="text-slate-600">Abandonment rate</dt><dd className="text-xl font-bold">{report.dayEndAbandonmentRate ?? '—'}</dd></div>
-            <div><dt className="text-slate-600">Final misses</dt><dd className="text-xl font-bold">{report.finalMissedTickets}</dd></div>
-            <div><dt className="text-slate-600">Cancelled</dt><dd className="text-xl font-bold">{report.cancelledTickets}</dd></div>
-          </dl>
-        )}
-      </div>
+      <ServiceSetup
+        departments={departments}
+        service={service}
+        counters={serviceCounters}
+        users={users}
+        assignments={assignments}
+        busy={busy}
+        run={run}
+      />
 
-      {/* Departments & Staff Assignment */}
-      <div className="grid gap-6 md:grid-cols-2">
-        <form onSubmit={createDept} className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-3">
-          <h2 className="text-base font-bold text-slate-900">Create Department</h2>
-          <input
-            type="text"
-            required
-            placeholder="Department name"
-            value={newDeptName}
-            onChange={(e) => setNewDeptName(e.target.value)}
-            className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
-          />
-          <button type="submit" disabled={busy} className="bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-semibold cursor-pointer">
-            Add department
-          </button>
-        </form>
-
-        <form onSubmit={assignStaff} className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-3">
-          <h2 className="text-base font-bold text-slate-900">Assign Staff</h2>
-          <select value={assignUserId} onChange={(e) => setAssignUserId(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white">
-            {users.map((u) => (
-              <option key={u.id} value={u.id}>{u.displayName} ({u.email})</option>
-            ))}
-          </select>
-          <select value={assignRole} onChange={(e) => setAssignRole(e.target.value as 'OPERATOR' | 'ADMIN')} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white">
-            <option value="OPERATOR">OPERATOR</option>
-            <option value="ADMIN">ADMIN</option>
-          </select>
-          {assignRole === 'OPERATOR' && (
-            <select value={assignDeptId} onChange={(e) => setAssignDeptId(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white">
-              {departments.map((d) => (
-                <option key={d.id} value={d.id}>{d.name}</option>
-              ))}
-            </select>
-          )}
-          <button type="submit" disabled={busy} className="bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-semibold cursor-pointer">
-            Save assignment
-          </button>
-        </form>
-      </div>
+      <StaffSetup
+        currentUserId={user.id}
+        departments={departments}
+        users={users}
+        assignments={assignments}
+        busy={busy}
+        run={run}
+      />
     </section>
   )
 }

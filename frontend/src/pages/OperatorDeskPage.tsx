@@ -3,7 +3,10 @@ import { useNavigate } from 'react-router-dom'
 import { ApiClientError, apiFetch, apiFetchWithRetry, newIdempotencyKey } from '../api'
 import { useAuth } from '../auth'
 import { StatusBadge } from '../components/StatusBadge'
+import { minutesAndSeconds } from '../time'
 import type { DeskCounterView } from '../types'
+import { useLiveQueue } from '../useLiveQueue'
+import { useSecondsLeft } from '../useSecondsLeft'
 
 export function OperatorDeskPage() {
   const { user, isStaff } = useAuth()
@@ -29,9 +32,10 @@ export function OperatorDeskPage() {
       const data = await apiFetchWithRetry<DeskCounterView[]>('/api/v1/me/counters')
       setCounters(data)
       setSelectedId((prev) => prev && data.some((c) => c.id === prev) ? prev : data[0]?.id ?? null)
-      setError(null)
+      return true
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Unable to load operator desk.')
+      return false
     } finally {
       setLoading(false)
     }
@@ -42,6 +46,21 @@ export function OperatorDeskPage() {
     else setLoading(false)
   }, [user, isStaff, load])
 
+  const activeCounter = counters.find((c) => c.id === selectedId) ?? null
+  const activeTicket = activeCounter?.activeTicket ?? null
+  const heldByMe = Boolean(activeCounter?.open && activeCounter.currentOperatorId === user?.id)
+
+  // Joins, cancellations and other counters appear here without pressing Refresh.
+  const { connected, lastUpdated } = useLiveQueue({
+    queueId: activeCounter?.todayQueueId ?? null,
+    currentRevision: activeCounter?.todayQueueRevision ?? 0,
+    onRefreshNeeded: load,
+  })
+  const secondsLeft = useSecondsLeft(
+    activeTicket?.status === 'CALLED' ? activeTicket.missDeadlineAt : null,
+    activeTicket?.serverTime ?? null
+  )
+
   if (!user) return null
   if (!isStaff) {
     return (
@@ -50,10 +69,6 @@ export function OperatorDeskPage() {
       </div>
     )
   }
-
-  const activeCounter = counters.find((c) => c.id === selectedId) ?? null
-  const activeTicket = activeCounter?.activeTicket ?? null
-  const heldByMe = Boolean(activeCounter?.open && activeCounter.currentOperatorId === user.id)
 
   const runAction = async (fn: () => Promise<void>) => {
     setBusy(true)
@@ -132,10 +147,16 @@ export function OperatorDeskPage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Operator Desk</h1>
           <p className="text-sm text-slate-600">Pick a counter, serve the next visitor, or recall a missed ticket.</p>
+          <p className="text-xs text-slate-600 mt-1">
+            {connected ? 'Live updates connected' : `Not live. Last updated ${lastUpdated}`}
+          </p>
         </div>
         <button
           type="button"
-          onClick={() => void load()}
+          onClick={() => {
+            setError(null)
+            void load()
+          }}
           className="border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 rounded-lg text-sm cursor-pointer"
         >
           Refresh
@@ -241,18 +262,18 @@ export function OperatorDeskPage() {
                           </button>
                           <button
                             type="button"
-                            disabled={busy}
+                            disabled={busy || secondsLeft === null || secondsLeft > 0}
                             onClick={() => setMissConfirming(true)}
-                            className="border border-red-400 text-red-800 hover:bg-red-50 px-5 py-2.5 rounded-lg text-sm font-semibold cursor-pointer"
+                            className="border border-red-400 text-red-800 hover:bg-red-50 disabled:opacity-60 px-5 py-2.5 rounded-lg text-sm font-semibold cursor-pointer"
                           >
-                            Mark missed
+                            {secondsLeft ? `Mark missed (in ${minutesAndSeconds(secondsLeft)})` : 'Mark missed'}
                           </button>
                         </div>
 
                         {missConfirming && (
                           <div className="bg-red-50 border border-red-300 rounded-lg p-4 space-y-3">
                             <p className="text-sm font-medium text-red-950">
-                              Confirm marking <strong>{activeTicket.code}</strong> as missed (only allowed after the grace period)?
+                              Confirm marking <strong>{activeTicket.code}</strong> as missed?
                             </p>
                             <label htmlFor="miss-reason" className="block text-xs font-medium text-red-950">
                               Reason (required)

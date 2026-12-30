@@ -12,7 +12,8 @@ interface UseLiveQueueOptions {
   queueId: string | null
   token?: string | null
   subscribePrivate?: boolean
-  onRefreshNeeded: () => void
+  /** Resolves to whether a fresh snapshot arrived. */
+  onRefreshNeeded: () => Promise<boolean>
   currentRevision: number
 }
 
@@ -31,7 +32,6 @@ export function useLiveQueue({
   revRef.current = currentRevision
   refreshRef.current = onRefreshNeeded
 
-  const markUpdated = () => setLastUpdated(formatTime(new Date()))
 
   useEffect(() => {
     if (!queueId) {
@@ -42,12 +42,15 @@ export function useLiveQueue({
     let active = true
     let pollTimer: number | null = null
 
+    // "Last updated" moves only when data really arrived.
+    const refresh = async () => {
+      if ((await refreshRef.current()) && active) setLastUpdated(formatTime(new Date()))
+    }
+
     const startPolling = () => {
       if (pollTimer !== null) return
       pollTimer = window.setInterval(() => {
-        if (!active) return
-        refreshRef.current()
-        markUpdated()
+        if (active) void refresh()
       }, 15_000)
     }
 
@@ -65,12 +68,10 @@ export function useLiveQueue({
         if (typeof hint.revision === 'number' && hint.revision <= revRef.current) {
           return
         }
-        refreshRef.current()
-        markUpdated()
       } catch {
-        refreshRef.current()
-        markUpdated()
+        // Unreadable hint: fetch the snapshot anyway.
       }
+      void refresh()
     }
 
     const client = new Client({
@@ -81,14 +82,12 @@ export function useLiveQueue({
         if (!active) return
         setConnected(true)
         stopPolling()
-        // Always fetch a fresh snapshot on connect / reconnect
-        refreshRef.current()
-        markUpdated()
-
         client.subscribe(`/topic/queues/${queueId}/board`, (msg) => handleHint(msg.body))
         if (subscribePrivate && token) {
           client.subscribe('/user/queue/tickets', (msg) => handleHint(msg.body))
         }
+        // Fetch a fresh snapshot on every connect, after subscribing so no change falls in between.
+        void refresh()
       },
       onDisconnect: () => {
         if (!active) return
@@ -123,7 +122,7 @@ export function useLiveQueue({
     }
   }, [queueId, token, subscribePrivate])
 
-  return { connected, lastUpdated, markUpdated }
+  return { connected, lastUpdated }
 }
 
 function formatTime(d: Date): string {
