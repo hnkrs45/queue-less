@@ -15,6 +15,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.List;
 import java.util.Locale;
@@ -29,6 +30,7 @@ public class IdentityServiceImpl implements IdentityService {
     private final UserRepository userRepository;
     private final StaffAssignmentRepository staffAssignmentRepository;
     private final PasswordEncoder passwordEncoder;
+    private final LoginThrottle loginThrottle;
     private final Clock clock;
 
     public IdentityServiceImpl(
@@ -37,12 +39,14 @@ public class IdentityServiceImpl implements IdentityService {
             UserRepository userRepository,
             StaffAssignmentRepository staffAssignmentRepository,
             PasswordEncoder passwordEncoder,
+            LoginThrottle loginThrottle,
             Clock clock) {
         this.organizationRepository = organizationRepository;
         this.departmentRepository = departmentRepository;
         this.userRepository = userRepository;
         this.staffAssignmentRepository = staffAssignmentRepository;
         this.passwordEncoder = passwordEncoder;
+        this.loginThrottle = loginThrottle;
         this.clock = clock;
     }
 
@@ -52,6 +56,10 @@ public class IdentityServiceImpl implements IdentityService {
 
     @Transactional
     public UserSummary registerVisitor(String email, String rawPassword, String displayName) {
+        // BCrypt reads at most 72 bytes, and Spring's encoder rejects anything longer.
+        if (rawPassword.getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw ApiException.badRequest("PASSWORD_TOO_LONG", "Use a password of at most 72 characters (fewer with accents or emoji).");
+        }
         String normalized = normalizeEmail(email);
         if (userRepository.existsByEmailNormalized(normalized)) {
             throw ApiException.conflict("EMAIL_EXISTS", "An account with this email already exists.");
@@ -73,11 +81,13 @@ public class IdentityServiceImpl implements IdentityService {
     @Transactional(readOnly = true)
     public UserSummary authenticate(String email, String rawPassword) {
         String normalized = normalizeEmail(email);
-        User user = userRepository.findByEmailNormalized(normalized)
-                .orElseThrow(() -> ApiException.unauthorized("INVALID_CREDENTIALS", "Invalid email or password."));
-        if (!passwordEncoder.matches(rawPassword, user.getPasswordHash())) {
+        loginThrottle.check(normalized);
+        User user = userRepository.findByEmailNormalized(normalized).orElse(null);
+        if (user == null || !passwordEncoder.matches(rawPassword, user.getPasswordHash())) {
+            loginThrottle.recordFailure(normalized);
             throw ApiException.unauthorized("INVALID_CREDENTIALS", "Invalid email or password.");
         }
+        loginThrottle.clear(normalized);
         return toSummary(user);
     }
 
@@ -113,6 +123,12 @@ public class IdentityServiceImpl implements IdentityService {
                 throw ApiException.badRequest("DEPARTMENT_ORG_MISMATCH", "Department does not belong to the organization.");
             }
         }
+        boolean exists = role == StaffRole.ADMIN
+                ? isAdmin(userId, orgId)
+                : isOperatorForDepartment(userId, departmentId);
+        if (exists) {
+            throw ApiException.conflict("ASSIGNMENT_EXISTS", "This person already has that role.");
+        }
         StaffAssignment assignment = new StaffAssignment(
                 UUID.randomUUID(),
                 userId,
@@ -122,6 +138,20 @@ public class IdentityServiceImpl implements IdentityService {
                 clock.instant());
         staffAssignmentRepository.save(assignment);
         return toSummary(assignment);
+    }
+
+    /** Access ends at once: every command re-reads assignments from the database. */
+    @Transactional
+    public void removeAssignment(UUID actorId, UUID assignmentId) {
+        StaffAssignment assignment = staffAssignmentRepository.findById(assignmentId)
+                .orElseThrow(() -> ApiException.notFound("ASSIGNMENT_NOT_FOUND", "Staff assignment not found."));
+        if (!isAdmin(actorId, assignment.getOrganizationId())) {
+            throw ApiException.forbidden("FORBIDDEN", "Only an organization administrator can remove staff.");
+        }
+        if (assignment.getRole() == StaffRole.ADMIN && assignment.getUserId().equals(actorId)) {
+            throw ApiException.conflict("CANNOT_REMOVE_SELF", "You cannot remove your own administrator role.");
+        }
+        staffAssignmentRepository.delete(assignment);
     }
 
     @Transactional(readOnly = true)

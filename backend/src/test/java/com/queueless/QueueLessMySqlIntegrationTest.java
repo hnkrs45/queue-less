@@ -96,6 +96,7 @@ class QueueLessMySqlIntegrationTest {
 
         jdbcTemplate.execute("SET FOREIGN_KEY_CHECKS = 0");
         for (String table : List.of(
+                "alert_outbox", "push_subscriptions", "alert_settings",
                 "idempotency_records", "feedback", "queue_events", "ticket_events",
                 "tickets", "daily_queues", "counters", "services",
                 "staff_assignments", "departments", "organizations", "users")) {

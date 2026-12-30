@@ -13,4 +13,5 @@ spring:
 
 app:
   seed-pilot:
-    enabled: ${SEED_PILOT_ENABLED:false}
+    # Runs only on an empty database. Without it a first deployment has no organization, so no administrator.
+    enabled: ${SEED_PILOT_ENABLED:true}

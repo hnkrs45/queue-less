@@ -11,7 +11,9 @@ import com.queueless.identity.service.IdentityServiceImpl;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -69,6 +71,12 @@ public class IdentityAdminController {
                 actorId, request.userId(), request.organizationId(), request.departmentId(), request.role());
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(new StaffAssignmentView(a.id(), a.userId(), a.organizationId(), a.departmentId(), a.role()));
+    }
+
+    @DeleteMapping("/staff-assignments/{id}")
+    public ResponseEntity<Void> removeStaffAssignment(@PathVariable UUID id) {
+        identityServiceImpl.removeAssignment(currentUser.requireUserId(), id);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/users")
